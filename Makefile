@@ -25,7 +25,7 @@ PROJECT_NAME = horus-slurm
 ORGANIZATION = Temple Compute
 LICENSE_TMPL = .mit.tmpl
 
-.PHONY: test lint format type-check clean help ruff-check ruff-format-check mypy-check babel-update babel-check babel-add babel-extract add-license-headers integration integration-down
+.PHONY: test lint format type-check clean help ruff-check ruff-format-check mypy-check babel-update babel-check babel-add babel-extract add-license-headers integration integration-down release
 
 help:
 	@echo "Available commands:"
@@ -43,6 +43,7 @@ help:
 	@echo "  babel-add           Add a new language (usage: make babel-add LANG=es)"
 	@echo "  babel-extract       Extract translatable strings to messages.pot"
 	@echo "  clean               Remove cache files"
+	@echo "  release             Tag origin/main as today's next vYYYY.M.D.N and publish it (ARGS=--dry-run prints the tag only)"
 
 test:
 	# Set PYTHONPATH to current directory to ensure tests can find other test modules
@@ -81,6 +82,9 @@ type-check:
 add-license-headers:
 	licenseheaders -t $(LICENSE_TMPL) -cy -o '$(ORGANIZATION)' -n $(PROJECT_NAME) -d src
 	licenseheaders -t $(LICENSE_TMPL) -cy -o '$(ORGANIZATION)' -n $(PROJECT_NAME) -d tests
+
+release:
+	scripts/release.sh $(ARGS)
 
 clean:
 	find . -type d -name "__pycache__" -delete
