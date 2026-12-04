@@ -43,7 +43,7 @@ help:
 	@echo "  babel-add           Add a new language (usage: make babel-add LANG=es)"
 	@echo "  babel-extract       Extract translatable strings to messages.pot"
 	@echo "  clean               Remove cache files"
-	@echo "  release             Tag origin/main as today's next vYYYY.M.D.N and publish it (ARGS=--dry-run prints the tag only)"
+	@echo "  release             Tag origin/main as today's next vYYYY.M.D[.N] and publish it (ARGS=--dry-run prints the tag only)"
 
 test:
 	# Set PYTHONPATH to current directory to ensure tests can find other test modules
