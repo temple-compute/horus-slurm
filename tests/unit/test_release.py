@@ -75,25 +75,38 @@ def _dry_run(clone: Path) -> str:
         text=True,
     ).stdout.strip()
     # Midnight UTC may pass between the two reads.
-    assert tag.startswith((f"v{before}.", f"v{_today()}."))
+    assert tag.split(".")[:3] in (
+        f"v{before}".split("."),
+        f"v{_today()}".split("."),
+    )
     return tag
 
 
-def test_first_release_of_the_day_is_one(clone: Path) -> None:
-    """With no tag for today, N starts at 1; old tags do not count."""
-    for old in ("v0.7.1", "v2020.1.1.4"):
-        _git(clone, "tag", old)
-        _git(clone, "push", "-q", "origin", old)
+def _push_tags(clone: Path, *tags: str) -> None:
+    """Tag HEAD with ``tags`` on origin only, so the script must fetch them."""
+    for tag in tags:
+        _git(clone, "tag", tag)
+    _git(clone, "push", "-q", "origin", "--tags")
+    _git(clone, "tag", "-d", *tags)
+
+
+def test_first_release_of_the_day_is_the_bare_date(clone: Path) -> None:
+    """No tag for today gives the bare date; old tags don't count."""
+    _push_tags(clone, "v0.7.1", "v2020.1.1", "v2020.1.1.4")
+    assert _dry_run(clone) == f"v{_today()}"
+
+
+def test_second_release_of_the_day_is_one(clone: Path) -> None:
+    """After the bare date tag, the counter starts at 1."""
+    _push_tags(clone, f"v{_today()}")
     assert _dry_run(clone) == f"v{_today()}.1"
 
 
 def test_next_release_counts_up(clone: Path) -> None:
     """N is one past today's highest N on origin, compared as a number."""
-    for n in (1, 2, 10):
-        _git(clone, "tag", f"v{_today()}.{n}")
-    _git(clone, "push", "-q", "origin", "--tags")
-    _git(clone, "tag", "-d", f"v{_today()}.10")  # fetched back from origin
-    assert _dry_run(clone) == f"v{_today()}.11"
+    today = _today()
+    _push_tags(clone, f"v{today}", *(f"v{today}.{n}" for n in range(1, 11)))
+    assert _dry_run(clone) == f"v{today}.11"
 
 
 def _check_tag(tag: str) -> int:
@@ -108,9 +121,11 @@ def _check_tag(tag: str) -> int:
     ).returncode
 
 
-@pytest.mark.parametrize("tag", ["v2026.12.4.1", "v2028.2.29.12"])
+@pytest.mark.parametrize(
+    "tag", ["v2026.12.4", "v2026.12.4.1", "v2028.2.29", "v2028.2.29.12"]
+)
 def test_workflow_accepts_calendar_tags(tag: str) -> None:
-    """A real date, no zero padding, any N."""
+    """A real date, no zero padding, with or without N."""
     assert _check_tag(tag) == 0
 
 
@@ -118,7 +133,9 @@ def test_workflow_accepts_calendar_tags(tag: str) -> None:
     "tag",
     [
         "v0.7.1",
-        "v2026.12.4",
+        "v2026.12",
+        "v2026.12.4.",
+        "v2026.12.4.1.2",
         "2026.12.4.1",
         "v2026.2.30.1",
         "v2027.2.29.1",
@@ -129,5 +146,5 @@ def test_workflow_accepts_calendar_tags(tag: str) -> None:
     ],
 )
 def test_workflow_rejects_other_tags(tag: str) -> None:
-    """Semver, missing N, impossible dates, zero padding and junk fail."""
+    """Semver, impossible dates, zero padding and junk fail."""
     assert _check_tag(tag) != 0
