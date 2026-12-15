@@ -440,11 +440,7 @@ class SlurmTarget(BaseTarget):
     gres: str | None = None  # e.g. "gpu:1"
     extra_sbatch_args: list[str] = Field(default_factory=list)
     # A map's tasks go out as one array, each element with its own --time.
-    job_array: bool = Field(
-        default=True,
-        title=_("Job array"),
-        description=_("Queue a map's tasks as one job array"),
-    )
+    job_array: bool = Field(default=True, title=_("Maps as job arrays"))
 
     # Only for a target named under `targets:`: its tasks run as job steps
     # inside one allocation sized by the fields above.
