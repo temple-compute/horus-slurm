@@ -9,14 +9,14 @@ msgid ""
 msgstr ""
 "Project-Id-Version: horus-slurm VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-19 22:16+0100\n"
+"POT-Creation-Date: 2026-12-15 15:24+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
-"Generated-By: Babel 2.10.3\n"
+"Generated-By: Babel 2.18.0\n"
 
 #: src/horus_slurm/probe.py:174
 #, python-format
@@ -28,289 +28,305 @@ msgstr ""
 msgid "No Slurm job id for task %(task)s; no accounting read"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:320
+#: src/horus_slurm/target/slurm.py:404
 msgid "Submit jobs to a Slurm cluster via sbatch"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:342
+#: src/horus_slurm/target/slurm.py:426
 msgid "CPUs per task"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:345
+#: src/horus_slurm/target/slurm.py:429
 msgid "Memory"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:346
+#: src/horus_slurm/target/slurm.py:431
 msgid "Memory per node with a unit, e.g. 4G. A bare number is megabytes to Slurm."
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:353
+#: src/horus_slurm/target/slurm.py:437
 msgid "Time limit"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:354
+#: src/horus_slurm/target/slurm.py:438
 msgid "Slurm format, e.g. 02:00:00 or 1-00:00:00"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:365
+#: src/horus_slurm/target/slurm.py:443
+msgid "Maps as job arrays"
+msgstr ""
+
+#: src/horus_slurm/target/slurm.py:452
 msgid "Minutes a shared allocation is kept while idle and tasks are still pending"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:373
+#: src/horus_slurm/target/slurm.py:459
 msgid "Tasks that run at once in a shared allocation"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:379
+#: src/horus_slurm/target/slurm.py:465
 msgid "Allocation folder retention (days)"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:386
+#: src/horus_slurm/target/slurm.py:472
 msgid "Task moves to a new allocation"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:406
+#: src/horus_slurm/target/slurm.py:492
 msgid "Poll interval"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:407
+#: src/horus_slurm/target/slurm.py:493
 msgid "Seconds between checks of each task's exit file"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:415
+#: src/horus_slurm/target/slurm.py:501
 msgid "Queue check interval"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:416
+#: src/horus_slurm/target/slurm.py:502
 msgid "Seconds between squeue checks of a shared allocation"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:475
+#: src/horus_slurm/target/slurm.py:565
 #, python-format
 msgid "%(field)s may not contain whitespace, '#', quotes or backslashes."
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:493
+#: src/horus_slurm/target/slurm.py:582
 msgid "A local inner target is disabled on this host."
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:504
+#: src/horus_slurm/target/slurm.py:593
 msgid "extra_sbatch_args may not contain line breaks."
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:691
+#: src/horus_slurm/target/slurm.py:791
 msgid "A shared Slurm target cannot run through this agent."
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:756
+#: src/horus_slurm/target/slurm.py:862
 #, python-format
 msgid "sbatch submission failed: %(error)s"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:766
+#: src/horus_slurm/target/slurm.py:871
 #, python-format
 msgid "sbatch returned an unexpected job id: %(raw)s"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:813
+#: src/horus_slurm/target/slurm.py:974
+#, python-format
+msgid ""
+"Invalid job array folder %(path)r: it may not contain whitespace, '#', "
+"quotes or backslashes."
+msgstr ""
+
+#: src/horus_slurm/target/slurm.py:994
+#, python-format
+msgid "Could not link the job array's logs: %(error)s"
+msgstr ""
+
+#: src/horus_slurm/target/slurm.py:1028 src/horus_slurm/target/slurm.py:1979
+#, python-format
+msgid "Could not cancel Slurm job %(job_id)s: %(err)s"
+msgstr ""
+
+#: src/horus_slurm/target/slurm.py:1074
 #, python-format
 msgid "Shared Slurm target '%(ref)s' needs %(fields)s."
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:818
+#: src/horus_slurm/target/slurm.py:1079
 #, python-format
 msgid "Shared Slurm target '%(ref)s' must use one node."
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:842
+#: src/horus_slurm/target/slurm.py:1104
 #, python-format
 msgid ""
 "Task '%(task)s' needs %(want)s %(what)s but shared Slurm target '%(ref)s'"
 " has %(have)s."
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:881
+#: src/horus_slurm/target/slurm.py:1142
 #, python-format
 msgid "scancel failed: %(error)s"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:942
+#: src/horus_slurm/target/slurm.py:1203
 #, python-format
 msgid "Could not announce the allocation phase: %(err)s"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:961
+#: src/horus_slurm/target/slurm.py:1222
 #, python-format
 msgid "Could not keep the allocation alive: %(err)s"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:984
+#: src/horus_slurm/target/slurm.py:1245
 msgid "The allocation was released for this run."
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:1022
+#: src/horus_slurm/target/slurm.py:1283
 msgid "A machine-ready callback failed."
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:1051
+#: src/horus_slurm/target/slurm.py:1312
 #, python-format
 msgid "Could not create the allocation directory %(dir)s: %(err)s"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:1128
+#: src/horus_slurm/target/slurm.py:1389
 #, python-format
 msgid "Could not clean old allocation dirs in %(dir)s: %(err)s"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:1232
+#: src/horus_slurm/target/slurm.py:1493
 #, python-format
 msgid "Could not hand the task to allocation %(job_id)s."
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:1261
+#: src/horus_slurm/target/slurm.py:1522
 #, python-format
 msgid "partition %(partition)s"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:1263
+#: src/horus_slurm/target/slurm.py:1524
 msgid "the default partition"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:1265
+#: src/horus_slurm/target/slurm.py:1526
 #, python-format
 msgid " (requested --time=%(time)s on %(where)s"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:1271
+#: src/horus_slurm/target/slurm.py:1532
 #, python-format
 msgid ", whose MaxTime is %(max_time)s"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:1298
+#: src/horus_slurm/target/slurm.py:1559
 #, python-format
 msgid "Could not read the partition's MaxTime: %(err)s"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:1321
+#: src/horus_slurm/target/slurm.py:1582
 #, python-format
 msgid "Could not record job id for observation: %(err)s"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:1363
+#: src/horus_slurm/target/slurm.py:1624
 #, python-format
 msgid "Slurm job %(job_id)s is %(state)s (%(reason)s)"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:1369
+#: src/horus_slurm/target/slurm.py:1630
 #, python-format
 msgid "Slurm job %(job_id)s is %(state)s"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:1387
+#: src/horus_slurm/target/slurm.py:1648
 #, python-format
 msgid "Could not announce Slurm job state: %(err)s"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:1405
+#: src/horus_slurm/target/slurm.py:1666
 #, python-format
 msgid "Could not record Slurm job state: %(err)s"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:1538
+#: src/horus_slurm/target/slurm.py:1807
 #, python-format
 msgid "The job vanished from queue without writing an exit code (%(state)s)."
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:1580 src/horus_slurm/target/slurm.py:1592
+#: src/horus_slurm/target/slurm.py:1848 src/horus_slurm/target/slurm.py:1860
 #, python-format
 msgid "Could not move task step %(step)s: %(err)s"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:1638
+#: src/horus_slurm/target/slurm.py:1906
 #, python-format
 msgid "Could not cancel the moved step: %(err)s"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:1661
+#: src/horus_slurm/target/slurm.py:1930
 #, python-format
 msgid "Retrying exit_code fetch, attempt %(attempt)d/%(attempts)d..."
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:1711
-#, python-format
-msgid "Could not cancel Slurm job %(job_id)s: %(err)s"
-msgstr ""
-
-#: src/horus_slurm/target/slurm.py:1797
+#: src/horus_slurm/target/slurm.py:2066
 #, python-format
 msgid ""
 "Ignoring vram_gb=%(vram)s: Slurm has no portable flag for GPU memory. "
 "Express it in gres or extra_sbatch_args."
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:1866
+#: src/horus_slurm/target/slurm.py:2135
 #, python-format
 msgid ""
 "Invalid value for %(option)s: %(value)r may not contain whitespace, '#', "
 "quotes or backslashes."
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:1872
+#: src/horus_slurm/target/slurm.py:2140
 msgid " Check the working directory and the task id."
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:1880
+#: src/horus_slurm/target/slurm.py:2148
 #, python-format
 msgid "Invalid extra sbatch argument %(arg)r: a line break."
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:1946
+#: src/horus_slurm/target/slurm.py:2214
 #, python-format
 msgid "Could not read log %(path)s: %(error)s"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:2099
+#: src/horus_slurm/target/slurm.py:2402
 #, python-format
 msgid "Could not summarise partition %(partition)s: %(err)s"
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:2162
+#: src/horus_slurm/target/slurm.py:2465
 #, python-format
 msgid "The node running Slurm job %(job_id)s failed."
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:2166
+#: src/horus_slurm/target/slurm.py:2469
 #, python-format
 msgid "Slurm job %(job_id)s was preempted."
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:2167
+#: src/horus_slurm/target/slurm.py:2471
 #, python-format
 msgid "Slurm job %(job_id)s ran out of its %(mem)s memory."
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:2171
+#: src/horus_slurm/target/slurm.py:2474
 #, python-format
 msgid "Slurm job %(job_id)s ran out of memory."
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:2188
+#: src/horus_slurm/target/slurm.py:2491
 #, python-format
 msgid "Slurm job %(job_id)s hit its %(limit)s time limit."
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:2190
+#: src/horus_slurm/target/slurm.py:2494
 #, python-format
 msgid "Slurm job %(job_id)s hit its partition's default time limit."
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:2200
+#: src/horus_slurm/target/slurm.py:2504
 #, python-format
 msgid ""
 "Slurm job %(job_id)s hit its %(limit)s time limit after %(elapsed)s on "
 "%(node)s."
 msgstr ""
 
-#: src/horus_slurm/target/slurm.py:2205
+#: src/horus_slurm/target/slurm.py:2509
 #, python-format
 msgid ""
 "Slurm job %(job_id)s hit its partition's default time limit after "

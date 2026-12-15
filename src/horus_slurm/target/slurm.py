@@ -37,6 +37,7 @@ from typing import (
     Self,
     runtime_checkable,
 )
+from uuid import uuid4
 
 from horus_builtin.target.local import LocalTarget
 from horus_runtime.context import HorusContext
@@ -77,7 +78,12 @@ from horus_slurm.resources import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable
+    from collections.abc import (
+        AsyncIterator,
+        Awaitable,
+        Callable,
+        Coroutine,
+    )
 
     from horus_runtime.core.artifact.base import BaseArtifact
     from horus_runtime.core.resources import ResourceScope
@@ -160,11 +166,42 @@ class QueueState(NamedTuple):
         return self.state == "" or self.state in ENDED_STATES
 
 
+def _parse_queue(fields: list[str]) -> QueueState:
+    """
+    A reading from squeue's ``%T|%R|%P`` fields: ``%R`` is a parenthesised
+    reason (``(Resources)``) or a running job's node list.
+    """
+    state, where, partition = [*fields, "", ""][:3]
+    if where.startswith("(") and where.endswith(")"):
+        reason = where[1:-1]
+        return QueueState(
+            state,
+            None if reason == "None" else reason,
+            partition=partition or None,
+        )
+    return QueueState(state, nodes=where or None, partition=partition or None)
+
+
 ALLOC_DIR = ".horus_alloc"
 """
 Directory under the working directory holding each shared allocation's pilot
 script, log and spool.
 """
+
+ARRAY_DIR = ".horus_arrays"
+"""
+Directory under the working directory holding each job array's script and
+the links that send each element's logs to its own task.
+"""
+
+ARRAY_WINDOW_S = 5.0
+"""
+Seconds a map's job array waits for another of its tasks before it goes out
+with those it has: a task the cache skips never comes.
+"""
+
+MAX_ARRAY_SIZE = 1000
+"""Elements per job array: Slurm's default ``MaxArraySize`` is 1001."""
 
 HEARTBEAT_STALE_S = 900
 """
@@ -287,6 +324,53 @@ class _Allocation:
         return _Allocation()
 
 
+@dataclass
+class _ArrayEntry:
+    """One map task waiting to go out in a job array."""
+
+    script_path: str
+    stdout_path: str
+    stderr_path: str
+    header: tuple[str, ...]
+    """Its resource lines: only tasks asking for the same share an array."""
+    job_id: asyncio.Future[str]
+    abandoned: bool = False
+
+
+@dataclass
+class _ArrayBatch:
+    """
+    A map's tasks, queued as job arrays. Set on the map's target by
+    :meth:`SlurmTarget.fan_out` and shared by the clones copied from it,
+    as :class:`_Allocation` is. ``owner`` submits; ``None`` is no map.
+    """
+
+    owner: SlurmTarget | None = None
+    expected: int = 0
+    limit: int = 0
+    arrived: int = 0
+    waiting: list[_ArrayEntry] = field(default_factory=list)
+    timer: asyncio.TimerHandle | None = None
+    tasks: set[asyncio.Future[None]] = field(default_factory=set)
+    # One squeue reading per array, shared by its elements: (monotonic
+    # time, element job id -> state), ``None`` for a failed read.
+    queues: dict[str, tuple[float, dict[str, QueueState] | None]] = field(
+        default_factory=dict
+    )
+    refresh_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    def spawn(self, coro: Coroutine[Any, Any, None]) -> None:
+        """Run *coro* on its own, kept referenced until it ends."""
+        task = asyncio.ensure_future(coro)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> _ArrayBatch:
+        """A deep copy is a separate declared target: no map yet."""
+        del memo
+        return _ArrayBatch()
+
+
 class SlurmTarget(BaseTarget):
     """
     Runs commands as Slurm batch jobs.
@@ -355,6 +439,8 @@ class SlurmTarget(BaseTarget):
     )
     gres: str | None = None  # e.g. "gpu:1"
     extra_sbatch_args: list[str] = Field(default_factory=list)
+    # A map's tasks go out as one array, each element with its own --time.
+    job_array: bool = Field(default=True, title=_("Maps as job arrays"))
 
     # Only for a target named under `targets:`: its tasks run as job steps
     # inside one allocation sized by the fields above.
@@ -460,6 +546,9 @@ class SlurmTarget(BaseTarget):
 
     _alloc: _Allocation = PrivateAttr(default_factory=_Allocation)
 
+    _array: _ArrayBatch = PrivateAttr(default_factory=_ArrayBatch)
+    """The map this target's tasks are queued with as job arrays."""
+
     @field_validator(
         "partition", "account", "qos", "mem", "time_limit", "gres"
     )
@@ -549,6 +638,17 @@ class SlurmTarget(BaseTarget):
         copy = super().idle_copy()
         copy.inner = self.inner.idle_copy()
         return copy
+
+    def fan_out(self, count: int, limit: int) -> bool:
+        """
+        Take a map's *count* tasks as job arrays, at most *limit* elements
+        running at once. Not on a named target (its tasks are steps of one
+        allocation) or a strict agent (it submits one script at a time).
+        """
+        if not self.job_array or self.releasable or self.slurm_ops is not None:
+            return False
+        self._array = _ArrayBatch(owner=self, expected=count, limit=limit)
+        return True
 
     @property
     def slurm_ops(self) -> SlurmOps | None:
@@ -720,7 +820,13 @@ class SlurmTarget(BaseTarget):
                 cmd, cwd=cwd, env=env, job_dir=job_dir
             )
             await self.inner.put_file(script.encode(), script_path)
-            job_id, raw_id = await self._sbatch(script_path)
+            if self._array.owner is not None:
+                job_id = raw_id = await self._join_array(
+                    script_path, stdout_path, stderr_path
+                )
+                extra = {"array": job_id.partition("_")[0]}
+            else:
+                job_id, raw_id = await self._sbatch(script_path)
         await self._publish_job_id(job_id, cwd=cwd)
 
         target_cwd = cwd or self.resolved_working_directory
@@ -757,8 +863,7 @@ class SlurmTarget(BaseTarget):
             )
 
         # --parsable prints "<jobid>" or "<jobid>;<cluster>" for federated
-        # submissions. Array jobs ("<jobid>_<n>") aren't handled here -- see
-        # the note at the bottom of this file.
+        # submissions, an array's id too.
         raw_id = out.decode().strip()
         job_id = raw_id.split(";", 1)[0]
         if not _JOB_ID.fullmatch(job_id):
@@ -767,6 +872,162 @@ class SlurmTarget(BaseTarget):
                 % {"raw": raw_id}
             )
         return job_id, raw_id
+
+    async def _join_array(
+        self, script_path: str, stdout_path: str, stderr_path: str
+    ) -> str:
+        """
+        Queue this task's script in its map's next job array; its element's
+        job id, ``<array>_<index>``, once the array is submitted.
+        """
+        batch = self._array
+        owner = batch.owner
+        assert owner is not None  # launch checked it
+        header = self._sbatch_header("-", "-", "-", self.resolved_resources())
+        loop = asyncio.get_running_loop()
+        entry = _ArrayEntry(
+            script_path,
+            stdout_path,
+            stderr_path,
+            # Without the shebang, job name and log lines.
+            tuple(header[4:]),
+            loop.create_future(),
+        )
+        batch.waiting.append(entry)
+        batch.arrived += 1
+        if batch.timer is not None:
+            batch.timer.cancel()
+            batch.timer = None
+        if batch.arrived >= batch.expected:
+            batch.spawn(owner._submit_arrays(batch))  # noqa: SLF001
+        else:
+            batch.timer = loop.call_later(
+                ARRAY_WINDOW_S,
+                lambda: batch.spawn(owner._submit_arrays(batch)),  # noqa: SLF001
+            )
+        try:
+            return await asyncio.shield(entry.job_id)
+        except asyncio.CancelledError:
+            entry.abandoned = True
+            if entry in batch.waiting:
+                batch.waiting.remove(entry)
+            elif (
+                entry.job_id.done()
+                and not entry.job_id.cancelled()
+                and entry.job_id.exception() is None
+            ):
+                batch.spawn(self._scancel(entry.job_id.result()))
+            raise
+
+    async def _submit_arrays(self, batch: _ArrayBatch) -> None:
+        """
+        Submit every task waiting in *batch*: one array per resource
+        request and per :data:`MAX_ARRAY_SIZE` tasks.
+        """
+        entries, batch.waiting = batch.waiting, []
+        groups: dict[tuple[str, ...], list[_ArrayEntry]] = {}
+        for entry in entries:
+            groups.setdefault(entry.header, []).append(entry)
+        # shortcut: the limit holds per array; a task that comes late (a
+        # retry, a lost item) or past MAX_ARRAY_SIZE goes out in another
+        # array with its own limit. Chain them with --dependency if a site
+        # needs one cap across all of them.
+        for header, group in groups.items():
+            for start in range(0, len(group), MAX_ARRAY_SIZE):
+                chunk = group[start : start + MAX_ARRAY_SIZE]
+                try:
+                    array_id = await self._sbatch_array(
+                        header, chunk, batch.limit
+                    )
+                except BaseException as exc:
+                    for entry in chunk:
+                        if not entry.abandoned and not entry.job_id.done():
+                            entry.job_id.set_exception(
+                                exc
+                                if isinstance(exc, TaskExecutionError)
+                                else TaskExecutionError(str(exc))
+                            )
+                    if not isinstance(exc, Exception):
+                        raise
+                    continue
+                for index, entry in enumerate(chunk):
+                    job_id = f"{array_id}_{index}"
+                    if entry.abandoned:
+                        await self._scancel(job_id)
+                    elif not entry.job_id.done():
+                        entry.job_id.set_result(job_id)
+
+    async def _sbatch_array(
+        self, header: tuple[str, ...], chunk: list[_ArrayEntry], limit: int
+    ) -> str:
+        """
+        Submit *chunk* as one job array of at most *limit* running elements
+        (``0``: no limit), element *i* running task *i*'s script; its id.
+        """
+        q = shlex.quote
+        root = (
+            f"{self.resolved_working_directory}/{ARRAY_DIR}/{uuid4().hex[:12]}"
+        )
+        if _STRICT_BAD.search(root):
+            raise TaskExecutionError(
+                _(
+                    "Invalid job array folder %(path)r: it may not contain "
+                    "whitespace, '#', quotes or backslashes."
+                )
+                % {"path": root}
+            )
+        await self.inner.mkdir(root)
+        # Slurm opens each element's --output itself: a link sends it, and
+        # slurmstepd's own lines (a time limit, say), to that task's logs.
+        links = "".join(
+            f"ln -sfn {q(entry.stdout_path)} {q(f'{root}/{index}.out')}\n"
+            f"ln -sfn {q(entry.stderr_path)} {q(f'{root}/{index}.err')}\n"
+            for index, entry in enumerate(chunk)
+        )
+        await self.inner.put_file(links.encode(), f"{root}/links.sh")
+        proc = await self.inner.run_command_sync(
+            f"bash {q(f'{root}/links.sh')}"
+        )
+        _out, err = await proc.communicate()
+        if proc.returncode != 0:
+            raise TaskExecutionError(
+                _("Could not link the job array's logs: %(error)s")
+                % {"error": err.decode(errors="replace").strip()}
+            )
+        name = re.sub(
+            r"[^A-Za-z0-9._-]",
+            "_",
+            self._task.id if self._task is not None else "array",
+        )
+        last = len(chunk) - 1
+        cases = "".join(
+            f"  {index}) exec bash {q(entry.script_path)} ;;\n"
+            for index, entry in enumerate(chunk)
+        )
+        script = (
+            "#!/bin/bash\n"
+            f"#SBATCH --job-name=horus-{name}\n"
+            f"#SBATCH --output={root}/%a.out\n"
+            f"#SBATCH --error={root}/%a.err\n"
+            f"#SBATCH --array=0-{last}{f'%{limit}' if limit else ''}\n"
+            + "".join(f"{line}\n" for line in header)
+            + f'case "$SLURM_ARRAY_TASK_ID" in\n{cases}esac\nexit 1\n'
+        )
+        path = f"{root}/array.sh"
+        await self.inner.put_file(script.encode(), path)
+        array_id, _raw = await self._sbatch(path)
+        return array_id
+
+    async def _scancel(self, job_id: str) -> None:
+        """Cancel *job_id*, which no task waits for. Best effort."""
+        try:
+            proc = await self.inner.run_command_sync(f"scancel {job_id}")
+            await proc.wait()
+        except Exception as exc:
+            horus_logger.log.debug(
+                _("Could not cancel Slurm job %(job_id)s: %(err)s")
+                % {"job_id": job_id, "err": exc}
+            )
 
     # --- shared allocation ---------------------------------------------------
 
@@ -1470,7 +1731,14 @@ class SlurmTarget(BaseTarget):
                 await self._partition_summary(queue),
             )
 
-        if await self.inner.path_exists(exit_code_path):
+        # A waiting element has no exit_code yet: spares the login node a
+        # check per element.
+        waiting = (
+            queue is not None
+            and queue.state == "PENDING"
+            and "array" in (handle.extra or {})
+        )
+        if not waiting and await self.inner.path_exists(exit_code_path):
             raw = await self.inner.get_file(exit_code_path)
             exit_code = int(raw.decode().strip())
             # The pilot ran, even if the cached reading still says pending.
@@ -1955,6 +2223,11 @@ class SlurmTarget(BaseTarget):
         copies waiting on it share it rather than each trying again.
         """
         if not self.releasable:
+            array = (handle.extra or {}).get("array")
+            if array is not None:
+                return await self._array_queue(
+                    self._handle_job_id(handle), array
+                )
             return await self._read_queue(handle)
         alloc = self._alloc
         job_id = self._handle_job_id(handle)
@@ -2017,23 +2290,53 @@ class SlurmTarget(BaseTarget):
         text = out.decode(errors="replace").strip()
         if not text:
             return QueueState("")
-        # A job array reports one line per element; the first is enough for a
-        # single job, which is all this target submits.
-        state, where, partition = [
-            *text.splitlines()[0].strip().split("|", 2),
-            "",
-            "",
-        ][:3]
-        if where.startswith("(") and where.endswith(")"):
-            reason = where[1:-1]
-            return QueueState(
-                state,
-                None if reason == "None" else reason,
-                partition=partition or None,
-            )
-        return QueueState(
-            state, nodes=where or None, partition=partition or None
+        return _parse_queue(text.splitlines()[0].strip().split("|", 2))
+
+    async def _array_queue(self, job_id: str, array: str) -> QueueState | None:
+        """
+        Element *job_id*'s reading from one ``squeue`` of its whole *array*,
+        shared by the array's tasks: one read per :attr:`poll_seconds`.
+        """
+        batch = self._array
+
+        def fresh() -> tuple[float, dict[str, QueueState] | None] | None:
+            reading = batch.queues.get(array)
+            if reading and time.monotonic() - reading[0] < self.poll_seconds:
+                return reading
+            return None
+
+        reading = fresh()
+        if reading is None:
+            async with batch.refresh_lock:
+                reading = fresh()
+                if reading is None:
+                    at = time.monotonic()
+                    reading = (at, await self._read_array(array))
+                    batch.queues[array] = reading
+        states = reading[1]
+        if states is None:
+            return None
+        return states.get(job_id, QueueState(""))
+
+    async def _read_array(self, array: str) -> dict[str, QueueState] | None:
+        """
+        What ``squeue`` says about each element of *array* still listed, by
+        job id (``<array>_<index>``); ``None`` when squeue could not answer.
+        """
+        proc = await self.inner.run_command_sync(
+            f'squeue -h -r -j {array} -o "%i|%T|%R|%P"'
         )
+        out, err = await proc.communicate()
+        if proc.returncode != 0:
+            # sbatch gave this id, so Slurm not knowing it means every
+            # element ended and was purged (MinJobAge): all gone.
+            return {} if b"invalid job id" in err.lower() else None
+        states: dict[str, QueueState] = {}
+        for line in out.decode(errors="replace").splitlines():
+            job_id, _sep, rest = line.strip().partition("|")
+            if job_id:
+                states[job_id] = _parse_queue(rest.split("|", 2))
+        return states
 
     async def _partition_summary(
         self, queue: QueueState
@@ -2263,10 +2566,8 @@ class SlurmTarget(BaseTarget):
 
 # --- Known limitations / next steps -----------------------------------------
 #
-# 1. Job arrays ("sbatch --array=...") aren't supported here: JobHandle.pid
-#    is a plain int, but array elements report as "<jobid>_<n>". If you need
-#    arrays, you'd want a JobHandle.extra entry carrying the array spec and
-#    a poll() that checks all elements.
+# 1. A map's tasks go out as job arrays (see fan_out); every other task is
+#    its own job.
 #
 # 2. squeue/sacct flakiness: shared login nodes can rate-limit or slow down
 #    under load. If _vanished_from_queue proves noisy in practice, consider

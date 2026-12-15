@@ -81,6 +81,35 @@ A job Slurm stops at its time limit, out of memory or by preemption fails with t
 reason instead of exit code 1, so a map's `drop_exit_codes` no longer drops it. A
 node failure fails the task as a lost target, which is re-run on a new machine.
 
+### Maps run as one job array
+
+A `horus_map` on a Slurm target submits all its items at once as one job array,
+with the map's `max_concurrency` as the throttle:
+
+```yaml
+  - id: dock
+    kind: horus_map
+    over: { input_id: shards, as: shard }
+    max_concurrency: 4 # -> sbatch --array=0-144%4 for 145 shards
+    retry: { max: 2 } # each failed element runs again on its own
+    target:
+      kind: slurm
+      partition: cpu
+      cpus_per_task: 8
+      time_limit: "04:00:00" # per element, not for the whole map
+```
+
+- Every element gets the full `time_limit`. One that hits it fails alone, with
+  the limit and how long it ran. The others keep going.
+- Each element reports its own state, logs and exit code, under its id
+  (`12345_7`). A retry or a re-run sends only the failed items, as a new
+  array.
+- The map completes when every element has ended.
+- `max_concurrency` left unset means 8. `0` means no throttle.
+- Set `job_array: false` to submit one job per item. A target named under
+  `targets:` (one allocation, tasks as steps) and a strict agent keep one job
+  per task.
+
 ---
 
 ## Development
