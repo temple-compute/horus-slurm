@@ -1,15 +1,76 @@
 # horus-slurm
 
+**Run Horus workflow tasks as Slurm jobs.**
+
+[![PyPI](https://img.shields.io/pypi/v/horus-slurm?color=blue)](https://pypi.org/project/horus-slurm/)
 [![Python 3.13+](https://img.shields.io/badge/python-3.13%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
----
+The Slurm target for [Horus Runtime](https://github.com/temple-compute/horus-runtime).
+Set a task's `target` to `kind: slurm` and Horus submits it with `sbatch`, follows the
+job in the queue, streams its output and cancels it with `scancel` when the run is
+cancelled. The rest of the workflow stays as it is.
 
-## Overview
+## Quickstart
 
-Slurm target for the Horus Runtime.
+On the cluster's login node:
 
-WIP
+```bash
+uv add horus-runtime horus-slurm     # or: pip install horus-runtime horus-slurm
+```
+
+Save this as `workflow.yaml`:
+
+```yaml
+name: slurm_example
+kind: horus_workflow
+
+tasks:
+  - id: hello
+    name: Hello from a compute node
+    kind: horus_task
+    runtime:
+      kind: command
+      command: "hostname > $out"
+    executor:
+      kind: shell
+    target:
+      kind: slurm
+      inner:
+        kind: local # horus runs on the login node
+      partition: debug # <- your partition
+      cpus_per_task: 4
+      mem: 8G
+      time_limit: "00:10:00"
+    outputs:
+      - id: out
+        kind: file
+        path: hostname.txt
+```
+
+Run it:
+
+```bash
+horus run workflow.yaml
+```
+
+## Target options
+
+| Field | sbatch flag |
+| --- | --- |
+| `partition`, `account`, `qos` | `--partition`, `--account`, `--qos` |
+| `nodes`, `ntasks`, `cpus_per_task` | `--nodes`, `--ntasks`, `--cpus-per-task` |
+| `mem` | `--mem` (with a unit, e.g. `8G`) |
+| `time_limit` | `--time` |
+| `gres` | `--gres` (e.g. `gpu:1`) |
+| `extra_sbatch_args` | anything else, e.g. `["--constraint=a100"]` |
+
+A task's portable `resources` (`cpus`, `gpus`, `memory_gb`, `walltime`) fill
+`cpus_per_task`, `gres`, `mem` and `time_limit` when the target leaves them unset, so
+the same workflow runs on a laptop and on the cluster.
+
+Ready-to-run workflows with Slurm targets: [Pantheon](https://github.com/temple-compute/pantheon)
+and the [Horus library](https://os.templecompute.com/library?utm_source=github&utm_medium=readme&utm_content=horus_slurm).
 
 `SlurmTarget.inner` is the target that reaches the login node: `LocalTarget()` by
 default (the orchestrator runs on the login node), or an `SSHTarget`. On a host that
@@ -27,7 +88,7 @@ node failure fails the task as a lost target, which is re-run on a new machine.
 ### Requirements
 
 - Python ≥ 3.13
-- `horus-runtime` ≥ 0.1.1 (install from source or PyPI)
+- `horus-runtime` (installed as a dependency)
 - [uv](https://docs.astral.sh/uv/) for managing the virtual environment and dependencies
 
 ### Setup
