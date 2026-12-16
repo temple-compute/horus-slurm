@@ -81,6 +81,13 @@ A job Slurm stops at its time limit, out of memory or by preemption fails with t
 reason instead of exit code 1, so a map's `drop_exit_codes` no longer drops it. A
 node failure fails the task as a lost target, which is re-run on a new machine.
 
+A lost connection to the login node does not fail a running task: the job keeps
+going, and polls try again for up to `reconnect_timeout` seconds (an hour). A host
+that resumes a failed run in its old directory calls `reattach(fingerprint,
+resume=True)` before the task runs. The task then watches the job the failed run lost
+track of, if it is still queued or exited 0 and ran the same fingerprint, instead of
+submitting it again.
+
 ### Maps run as one job array
 
 A `horus_map` on a Slurm target submits all its items at once as one job array,

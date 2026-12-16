@@ -182,6 +182,42 @@ def _parse_queue(fields: list[str]) -> QueueState:
     return QueueState(state, nodes=where or None, partition=partition or None)
 
 
+RECONNECT_PAUSE_S = 30.0
+"""Seconds between tries to reach the login node again after losing it."""
+
+_LINK_ERRORS = frozenset(
+    {
+        "ConnectionLost",
+        "ChannelOpenError",
+        "SFTPConnectionLost",
+        "SFTPNoConnection",
+    }
+)
+"""asyncssh errors (by class name) for a dropped link, not a refused login."""
+
+
+def _link_lost(exc: BaseException) -> bool:
+    """
+    Whether *exc* comes from losing the connection to the login node: the
+    job does not depend on it and keeps running. A refused login
+    (``PermissionDenied``) is not one: retrying it only locks the user out.
+    An ``OSError`` counts only under the transport's own error: raised bare,
+    it is a local one (a missing file on a local transport).
+    """
+    if isinstance(exc, TargetLostError):
+        # The machine itself is gone: the scheduler moves the task.
+        return False
+    cause: BaseException | None = exc
+    while cause is not None:
+        names = {c.__name__ for c in type(cause).__mro__}
+        if names & _LINK_ERRORS or (
+            cause is not exc and isinstance(cause, OSError)
+        ):
+            return True
+        cause = cause.__cause__
+    return False
+
+
 ALLOC_DIR = ".horus_alloc"
 """
 Directory under the working directory holding each shared allocation's pilot
@@ -503,6 +539,23 @@ class SlurmTarget(BaseTarget):
     )
     exit_code_retries: int = 5
     exit_code_delay: float = 5.0
+    # How long a poll keeps trying a login node it lost before the task fails.
+    reconnect_timeout: float = 3600.0
+
+    _link_down_since: float | None = None
+    """``time.monotonic()`` when polls lost the login node; ``None`` if up."""
+
+    _fingerprint: str | None = None
+    """The task's fingerprint from :meth:`reattach`, kept on the record."""
+
+    _lost_job: tuple[SlurmJobRecord, str] | None = None
+    """
+    A lost job :meth:`reattach` found and where its record is, watched by
+    the next launch.
+    """
+
+    _stop_asked: bool = False
+    """Set by a cancel, even one that never reached the cluster."""
 
     _last_state: tuple[str, str | None, dict[str, int] | None] | None = None
     """
@@ -637,6 +690,7 @@ class SlurmTarget(BaseTarget):
         """
         copy = super().idle_copy()
         copy.inner = self.inner.idle_copy()
+        copy._forget_task()  # noqa: SLF001
         return copy
 
     def fan_out(self, count: int, limit: int) -> bool:
@@ -665,6 +719,12 @@ class SlurmTarget(BaseTarget):
         """Bind the transport too, so its own refusals apply under Slurm."""
         self.inner.bind(task)
         super().bind(task)
+        self._forget_task()
+
+    def _forget_task(self) -> None:
+        """Drop what a previous task left: a pooled target runs many."""
+        self._fingerprint = self._lost_job = self._link_down_since = None
+        self._stop_asked = False
 
     # --- control-plane passthrough ------------------------------------------
 
@@ -774,8 +834,13 @@ class SlurmTarget(BaseTarget):
     ) -> JobHandle:
         """
         Build the SLURM script and launch the ``sbatch`` command, or, on a
-        shared target, hand it to the allocation as a job step.
+        shared target, hand it to the allocation as a job step. A lost job
+        :meth:`reattach` found is watched instead.
         """
+        lost, self._lost_job = self._lost_job, None
+        fingerprint, self._fingerprint = self._fingerprint, None
+        if lost is not None:
+            return await self._watch_lost(*lost)
         await self.inner.mkdir(job_dir)
         stdout_path, stderr_path = self._log_paths(job_dir)
         # Slurm does not create a missing --output directory; it silently
@@ -841,12 +906,165 @@ class SlurmTarget(BaseTarget):
             stdout_path=stdout_path,
             stderr_path=stderr_path,
             sbatch=self._sbatch_summary(),
+            fingerprint=fingerprint,
         )
         await self._announce(job_id, SUBMITTED)
 
         extra |= {"job_id": job_id, "raw_job_id": raw_id}
         # pid stays None: a job id is not a process id.
         return JobHandle(pid=None, job_dir=job_dir, extra=extra)
+
+    async def reattach(self, fingerprint: str, *, resume: bool) -> bool:
+        """
+        Keep *fingerprint*, the bound task's inputs and configuration as the
+        host computes them, on the record of the job the next launch submits.
+
+        On *resume* (a run that reuses an earlier run's directory) also look
+        for a job of this task that the earlier run lost track of: same
+        fingerprint, never seen ending, and still queued or exited 0. True
+        when the next launch watches that job instead of submitting the task
+        again, so the host must keep the task's outputs.
+        """
+        self._fingerprint = fingerprint
+        self._lost_job = None
+        if (
+            not resume
+            or self._task is None
+            or self.releasable
+            or self.slurm_ops is not None
+        ):
+            return False
+        try:
+            self._lost_job = await self._find_lost_job(fingerprint)
+        except TaskExecutionError:
+            raise
+        except Exception as exc:
+            # Only a lost link gets here: as the error hosts already stop on.
+            raise TaskExecutionError(
+                _("Could not look for the earlier run's Slurm job: %(error)s")
+                % {"error": exc}
+            ) from exc
+        return self._lost_job is not None
+
+    async def _find_lost_job(
+        self, fingerprint: str
+    ) -> tuple[SlurmJobRecord, str] | None:
+        """
+        The newest job of the bound task that :meth:`reattach` may watch, and
+        where its record is. A lost link raises: taking it for "no job" would
+        submit the task again next to a job still writing its outputs.
+        """
+        task = self._task
+        assert task is not None  # reattach checked it
+        here = Path(task.working_dir)
+        side = Path(task.side_artifacts_dir).relative_to(here).as_posix()
+        sbatch = self._sbatch_summary()
+        try:
+            # Each earlier execution of the task has its own folder here.
+            entries = await self.inner.list_dir(here.parent.as_posix())
+        except Exception as exc:
+            if _link_lost(exc):
+                raise
+            return None
+        lost: list[tuple[SlurmJobRecord, str]] = []
+        for entry in entries:
+            if not entry.is_dir or entry.name == here.name:
+                continue
+            path = f"{entry.path}/{side}/{RECORD_FILE}"
+            try:
+                record = SlurmJobRecord.model_validate_json(
+                    await self.inner.get_file(path)
+                )
+            except Exception as exc:
+                if _link_lost(exc):
+                    raise
+                continue
+            # An exit code means Horus saw the job end; other resources mean
+            # the user wants the task run differently.
+            if (
+                record.exit_code is None
+                and record.fingerprint == fingerprint
+                and record.sbatch == sbatch
+            ):
+                lost.append((record, path))
+        lost.sort(
+            key=lambda found: (
+                found[0].states[0].at
+                if found[0].states
+                else datetime.min.replace(tzinfo=UTC)
+            ),
+            reverse=True,
+        )
+        for found in lost:
+            if await self._still_running_or_done(found[0]):
+                return found
+        return None
+
+    async def _still_running_or_done(self, record: SlurmJobRecord) -> bool:
+        """
+        Whether *record*'s job is still queued or exited 0. Raises only on a
+        lost link (see :meth:`_find_lost_job`).
+        """
+        if not _JOB_ID.fullmatch(record.job_id):
+            # Read from the cluster: never into a command unchecked.
+            return False
+        handle = JobHandle(
+            pid=None, job_dir=record.job_dir, extra={"job_id": record.job_id}
+        )
+        exit_path = f"{record.job_dir}/exit_code"
+        try:
+            queue = await self._read_queue(handle)
+            if queue is not None and not queue.gone:
+                return True
+            return (
+                await self.inner.path_exists(exit_path)
+                and (await self.inner.get_file(exit_path)).strip() == b"0"
+            )
+        except Exception as exc:
+            if _link_lost(exc):
+                raise
+            return False
+
+    async def _watch_lost(
+        self, record: SlurmJobRecord, path: str
+    ) -> JobHandle:
+        """
+        A handle on *record*'s job, as if this launch had submitted it. The
+        record moves to this execution: the one at *path* loses its
+        fingerprint, or a job that exits 0 but fails its task would be
+        taken again by every later resume.
+        """
+        job_id = record.job_id
+        await self._publish_job_id(job_id, cwd=record.working_dir)
+        self._last_nodes = self._ended = self._last_state = None
+        self._record = record
+        task = self._task
+        assert task is not None  # reattach checked it
+        # Not best effort: the old record goes only once this one exists.
+        await self.inner.put_file(
+            record.model_dump_json().encode(),
+            f"{task.side_artifacts_dir}/{RECORD_FILE}",
+        )
+        await self.inner.put_file(
+            record.model_copy(update={"fingerprint": None})
+            .model_dump_json()
+            .encode(),
+            path,
+        )
+        horus_logger.log.warning(
+            _("Re-attached to Slurm job %(job_id)s from the earlier run.")
+            % {"job_id": job_id}
+        )
+        # Its logs stay where the earlier run's task folder sent them.
+        extra = {
+            "job_id": job_id,
+            "raw_job_id": job_id,
+            "stdout": record.stdout_path,
+            "stderr": record.stderr_path,
+        }
+        if "_" in job_id:
+            extra["array"] = job_id.partition("_")[0]
+        return JobHandle(pid=None, job_dir=record.job_dir, extra=extra)
 
     async def _sbatch(self, script_path: str) -> tuple[str, str]:
         """Submit *script_path*; the job id and sbatch's raw answer."""
@@ -1701,8 +1919,66 @@ class SlurmTarget(BaseTarget):
 
     async def poll(self, handle: JobHandle) -> int | None:
         """
-        Poll job status.
+        Poll job status. A lost login node is tried again for up to
+        :attr:`reconnect_timeout`: the job does not need it to keep running.
         """
+        try:
+            if self._stop_asked and not self._cancelling:
+                # The cancel never reached the cluster: try it again.
+                await self.send_signal(handle, signal.SIGTERM)
+            code = await self._poll(handle)
+        except Exception as exc:
+            if not _link_lost(exc):
+                raise
+            if self._stop_asked:
+                # Nobody can scancel it now: the task stops, the job may not.
+                horus_logger.log.warning(
+                    _("Could not cancel Slurm job %(job_id)s: %(error)s")
+                    % {"job_id": self._handle_job_id(handle), "error": exc}
+                )
+                return 1
+            await self._link_down(handle, exc)
+            return None
+        if self._link_down_since is not None:
+            self._link_down_since = None
+            horus_logger.log.warning(_("Reconnected to the cluster."))
+        return code
+
+    async def _link_down(self, handle: JobHandle, exc: Exception) -> None:
+        """
+        Wait out a poll that lost the login node; raise once it has been out
+        of reach for :attr:`reconnect_timeout`.
+        """
+        job_id = self._handle_job_id(handle)
+        minutes = round(self.reconnect_timeout / 60)
+        now = time.monotonic()
+        if self._link_down_since is None:
+            self._link_down_since = now
+            horus_logger.log.warning(
+                _(
+                    "Cluster unreachable: %(error)s. Slurm job %(job_id)s "
+                    "keeps running; retrying for %(minutes)d min."
+                )
+                % {"error": exc, "job_id": job_id, "minutes": minutes}
+            )
+        waited = now - self._link_down_since
+        if waited >= self.reconnect_timeout:
+            self._link_down_since = None
+            raise TaskExecutionError(
+                _(
+                    "Cluster unreachable for %(minutes)d min. Slurm job "
+                    "%(job_id)s may still be running: re-run to watch it "
+                    "again."
+                )
+                % {"minutes": minutes, "job_id": job_id}
+            ) from exc
+        # Every try is a login attempt on the cluster: not one per poll.
+        await asyncio.sleep(
+            min(RECONNECT_PAUSE_S, self.reconnect_timeout - waited)
+        )
+
+    async def _poll(self, handle: JobHandle) -> int | None:
+        """One poll of the job; see :meth:`poll`."""
         if self._ended is not None:
             error, self._ended = self._ended, None
             raise error
@@ -1923,7 +2199,6 @@ class SlurmTarget(BaseTarget):
         Retry fetching exit_code after the job vanished from the queue,
         to cover the case where Slurm writes it with a slight delay.
         """
-        # TODO: Be able to re-attach if workflow failed but job ended.
         for _attempt in range(self.exit_code_retries):
             horus_logger.log.debug(
                 _(
@@ -1958,7 +2233,10 @@ class SlurmTarget(BaseTarget):
         if self.slurm_ops is not None:
             # The agent's own reader, which follows its logs policy.
             return await self.inner.read_output(handle)
-        stdout_path, stderr_path = self._log_paths(handle.job_dir)
+        if self._link_down_since is not None:
+            # Each read is another login on a node that is not answering.
+            return b"", b""
+        stdout_path, stderr_path = self._handle_logs(handle)
         return await self._read_log(stdout_path), await self._read_log(
             stderr_path
         )
@@ -1968,6 +2246,8 @@ class SlurmTarget(BaseTarget):
         Send signal to the job.
         """
         job_id = self._handle_job_id(handle)
+        if sig in (signal.SIGKILL, signal.SIGTERM):
+            self._stop_asked = True
         ops = self.slurm_ops
         if ops is not None:
             # The agent can only cancel; other signals have no op.
@@ -2090,6 +2370,13 @@ class SlurmTarget(BaseTarget):
         side = self._task.side_artifacts_dir
         return f"{side}/{STDOUT_FILE}", f"{side}/{STDERR_FILE}"
 
+    def _handle_logs(self, handle: JobHandle) -> tuple[str, str]:
+        """*handle*'s logs: a re-attached job's stay where it wrote them."""
+        extra = handle.extra or {}
+        if "stdout" in extra:
+            return extra["stdout"], extra["stderr"]
+        return self._log_paths(handle.job_dir)
+
     def _build_sbatch_script(
         self,
         cmd: str,
@@ -2203,9 +2490,9 @@ class SlurmTarget(BaseTarget):
         file surfaces: the SSH transport wraps it in ``TaskExecutionError``
         rather than ``FileNotFoundError``.
         """
-        if not await self.inner.path_exists(path):
-            return b""
         try:
+            if not await self.inner.path_exists(path):
+                return b""
             return await self.inner.get_file(path)
         except Exception as exc:
             # A transient read failure is not worth a UI error; the next poll
@@ -2417,7 +2704,7 @@ class SlurmTarget(BaseTarget):
             if self.slurm_ops is not None:
                 err = (await self.read_output(handle))[1]
             else:
-                err = await self._read_log(self._log_paths(handle.job_dir)[1])
+                err = await self._read_log(self._handle_logs(handle)[1])
         except Exception:
             return None
         # Only slurmstepd's own lines: the command may print anything.
