@@ -80,6 +80,12 @@ class SlurmJobRecord(BaseModel):
     """The node list the job is running on, while it runs."""
     partition_nodes: dict[str, int] | None = None
     """Node state -> count for the job's partition, while it waits on it."""
+    fingerprint: str | None = None
+    """
+    The task's inputs and configuration this job ran, as the host gave them
+    (see ``SlurmTarget.reattach``). A resumed run watches a lost job again
+    only when its task still has the same.
+    """
 
     def with_state(
         self,
