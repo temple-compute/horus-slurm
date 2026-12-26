@@ -12,7 +12,7 @@ dependencies = [
 ]
 
 [project.entry-points."horus.resource_probe"]
-slurm_job = "horus_slurm.probe"
+slurm_job = "horus_slurm.resource_probe"
 
 # ================
 # Plugin entry-points
@@ -24,9 +24,8 @@ slurm_target = "horus_slurm.target.slurm"
 slurm_job = "horus_slurm.events"
 
 # The slurm_job probe (horus_slurm.probe) needs horus-resource-monitor's
-# probe classes to import. Without this extra, that entry point just fails
-# to load and is skipped (see AutoRegistry.init_registry) - the Slurm target
-# still works, it just isn't probed for resource usage.
+# probe classes. Without it the Slurm target still works, it just isn't probed
+# for resource usage.
 [project.optional-dependencies]
 resource-monitor = ["horus-resource-monitor"]
 
