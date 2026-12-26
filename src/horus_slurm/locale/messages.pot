@@ -9,7 +9,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: horus-slurm VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-16 18:34+0100\n"
+"POT-Creation-Date: 2026-12-26 13:50+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -26,6 +26,10 @@ msgstr ""
 #: src/horus_slurm/probe.py:183
 #, python-format
 msgid "No Slurm job id for task %(task)s; no accounting read"
+msgstr ""
+
+#: src/horus_slurm/resource_probe.py:23
+msgid "No resource monitor installed; usage is not measured"
 msgstr ""
 
 #: src/horus_slurm/target/slurm.py:440

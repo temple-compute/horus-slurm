@@ -133,6 +133,9 @@ with the map's `max_concurrency` as the throttle:
 # Install dependencies (creates .venv automatically)
 uv sync
 
+# Needed by the probe tests and mypy (private repository)
+uv pip install "git+https://github.com/temple-compute/horus-resource-monitor"
+
 # Install pre-commit hooks
 uv run pre-commit install
 ```
